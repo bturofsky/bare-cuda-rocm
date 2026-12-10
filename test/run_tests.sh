@@ -117,6 +117,9 @@ rc=$?
 grep -c "PASS" build/negrocm.txt | head -1 | sed 's/^/    passed cases: /'
 [ $rc -eq 0 ] && ok "all hostile inputs produce the named hard-fail contract" || bad "negative inventory failed"
 
+hr "2026-12-10 regressions (multi-kernel files, tab-indented params, f32 arguments)"
+bash test/regress_20261210.sh >/dev/null 2>&1 && ok "translator regressions R1-R3 (found by executing kernels in bare-cuda-arc)" || bad "translator regressions R1-R3"
+
 hr "summary"
 say "  passed: $PASS  failed: $FAIL"
 if [ "$FAIL" -eq 0 ]; then

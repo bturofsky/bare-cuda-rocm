@@ -170,8 +170,10 @@ static int exec_stmt(ctx *c, char tok[][96], int ntok) {
     int p = c->tmp++;
     if (!strcmp(ty, "float")) {
       if (c->params[pi].ptype != 'f') { snprintf(c->fail, 160, "param type mismatch %s", o2); return 2; }
-      sb_put(&c->out, "  %%t%d = load float, ptr %%param.slot.%s\n", p, c->params[pi].name);
-      /* float params need a slot of their own since the ABI passes f32 by value */
+      /* by-value f32 param -> its register slot (fixed 2026-12-10: was a load from an undefined
+         %%param.slot that was never stored, so every f32 kernel argument read garbage) */
+      (void)p;
+      sb_put(&c->out, "  store float %%%s, ptr addrspace(5) %%slot.%s\n", c->params[pi].name, o1 + 1);
       return 0;
     }
     sb_put(&c->out, "  store %s %%%s, ptr addrspace(5) %%slot.%s\n", ty, c->params[pi].name, o1 + 1);
@@ -328,8 +330,18 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
   const char *entry = strstr(ptx, entry_pat);
   if (!entry) { snprintf(err, err_cap, "kernel %s not found in PTX", kernel_name); return -1; }
   const char *brace = strchr(entry, '{');
-  const char *end = ptx + strlen(ptx);
   if (!brace) { snprintf(err, err_cap, "entry %s has no body", kernel_name); return -1; }
+  /* body ends at the MATCHING brace (fixed 2026-12-10: was end-of-file, so in a multi-kernel file the walk ran
+     into the next kernel and failed on its signature) */
+  const char *end = NULL;
+  {
+    int depth = 0;
+    for (const char *q = brace; *q; q++) {
+      if (*q == '{') depth++;
+      else if (*q == '}' && --depth == 0) { end = q; break; }
+    }
+    if (!end) { snprintf(err, err_cap, "entry %s body is not closed", kernel_name); return -1; }
+  }
 
   /* parse the parameter list: lines between '(' and ')' of the signature */
   const char *paren = strchr(entry, '(');
@@ -339,6 +351,7 @@ int translate_ptx_to_llvm(const char *ptx, size_t ptx_len, const char *kernel_na
     const char *nl = strchr(p, '\n');
     if (!nl || nl > sig_end) nl = sig_end;
     size_t len = (size_t)(nl - p);
+    while (p < nl && (*p == ' ' || *p == '\t')) { p++; len--; }   /* nvcc indents with tabs (fixed 2026-12-10) */
     if (len > 0 && len < LINE_MAX && strncmp(p, ".param", 6) == 0) {
       char line[LINE_MAX];
       memcpy(line, p, len); line[len] = 0;
