@@ -14,7 +14,8 @@ chk() { if eval "$1"; then echo "  ok   $2"; else echo "  FAIL $2"; fails=$((fai
 ./translator/ptx2llvm.bin "$T/two.ptx" kadd > "$T/kadd.ll" 2> "$T/kadd.err"; ra=$?
 chk '[ $rb -eq 0 ]' "R1+R2 second kernel of a two-kernel, tab-indented file translates (rc=$rb $(head -c 80 "$T/kbias.err"))"
 chk '[ $ra -eq 0 ] && ! grep -q kbias "$T/kadd.ll"' "R1 first kernel's IR contains nothing of the second"
-chk 'grep -qE "store float %kbias_param_1, ptr( addrspace\(5\))? %slot\.f3" "$T/kbias.ll"' "R3 f32 argument stored into its register slot"
+# the argument reaches the slot directly or through one temp (the shared front end adds 0.0 first)
+chk 'grep -qE "store float %kbias_param_1, ptr( addrspace\(5\))? %slot\.f3" "$T/kbias.ll" || { t=$(grep -oE "%t[0-9]+ = fadd float %kbias_param_1, 0\.0" "$T/kbias.ll" | cut -d" " -f1) && [ -n "$t" ] && grep -qE "store float $t, ptr( addrspace\(5\))? %slot\.f3" "$T/kbias.ll"; }' "R3 f32 argument stored into its register slot"
 chk '! grep -q "param.slot" "$T/kbias.ll"' "R3 no read from an undefined param slot"
 chk '"$LLVM_BIN/llvm-as" "$T/kbias.ll" -o /dev/null 2>/dev/null && "$LLVM_BIN/llvm-as" "$T/kadd.ll" -o /dev/null 2>/dev/null' "both IR modules parse (llvm-as)"
 rm -rf "$T"; exit $fails

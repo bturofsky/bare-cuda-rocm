@@ -33,7 +33,7 @@ RDOBJ := $(LLVM_BIN)/llvm-readobj
 
 BUILD := build/$(ACTIVE_TARGET)
 
-.PHONY: all targets select doctor scan aot aot-all isa-tune perf-gate negative test clean
+.PHONY: sync-translator all targets select doctor scan aot aot-all isa-tune perf-gate negative test clean
 
 all: doctor scan aot isa-tune perf-gate
 
@@ -100,8 +100,17 @@ perf-gate: translator/ptx2llvm.bin
 negative: translator/ptx2llvm.bin scan/rocmscan
 	@bash test/negative_rocm.sh
 
+# The translator is the family's shared PTX front end (bare-cuda-translator), vendored byte-for-byte
+# and pinned by translator/SHARED.sha256. ROCm lowers for the AMD profile (amdgcn-amd-amdhsa).
+TRANSLATOR_PROFILE := amdgcn
 translator/ptx2llvm.bin: translator/ptx2llvm.c translator/ptx2llvm_main.c
-	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -o $@ translator/ptx2llvm.c translator/ptx2llvm_main.c
+	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -DBCT_DEFAULT_TARGET='"$(TRANSLATOR_PROFILE)"' -o $@ translator/ptx2llvm.c translator/ptx2llvm_main.c
+
+# refresh the vendored copy from a sibling checkout of bare-cuda-translator and re-pin it
+BCT ?= ../bare-cuda-translator
+sync-translator:
+	cp $(BCT)/ptx2llvm.c $(BCT)/ptx2llvm_main.c translator/
+	cd translator && shasum -a 256 ptx2llvm.c ptx2llvm_main.c > SHARED.sha256
 
 test: all
 	@bash test/run_tests.sh "$(LLVM_BIN)"

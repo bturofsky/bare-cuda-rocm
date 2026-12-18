@@ -124,3 +124,26 @@ Harness: 28/28 green (ISA ladder checks included).
 **Reproduce:** `make doctor && make test` (hardware-free, any machine with
 LLVM + AMDGPU target), `make aot-all` (all three targets), `make isa-tune`
 (the ladder), and `scripts/verify_mi210.sh` (arms itself on the ROCm host).
+
+## 2026-12-17 — shared front end adopted (bare-cuda-translator, AMD profile)
+
+The translator is now the family's shared PTX front end, vendored byte-for-byte
+and pinned (`translator/SHARED.sha256`, `make sync-translator`), built for the
+`amdgcn` profile. It replaces this repo's 517-line v0 translator.
+
+Measured on the host (`make test`, 44 checks, 0 failed):
+- `blockSum` and `sgemm` (`__shared__` memory + `__syncthreads`) compile to
+  native code objects for gfx90a, gfx1101 and gfx1100; `__syncthreads` lowers to
+  `llvm.amdgcn.s.barrier`, `__shared__` to LDS (address space 3);
+- of bare-cuda-arc's 59 fixture kernels, 38 compile to code objects for all
+  three targets and 21 are refused by name (warp-level instructions, `.local`
+  arrays, device printf, `tanh`); none fails inside LLVM;
+- a refusal names the PTX instruction and the missing builtin, e.g.
+  `shfl.idx.b32: needs OpenCL builtin ... (no amdgcn lowering yet)`.
+
+**Not measured:** nothing here has run on an AMD GPU. The work-item builtins
+read the HSA dispatch packet (work-group size at offsets 4/6/8, grid size at
+12/16/20); that layout and the launch contract are hardware-gate questions.
+Callers that compile `translator/ptx2llvm.c` themselves must pass
+`-DBCT_DEFAULT_TARGET='"amdgcn"'` or call `translate_ptx_to_llvm_target("amdgcn", ...)`;
+without it the default profile is `opencl-intel`.

@@ -26,6 +26,14 @@ mkdir -p build
 hr "build (-Wall -Wextra -Werror)"
 make --no-print-directory scan >/dev/null 2>&1; check "rocmscan builds warning-free" $?
 make --no-print-directory translator/ptx2llvm.bin >/dev/null 2>&1; check "ptx2llvm builds warning-free" $?
+(cd translator && shasum -a 256 -c SHARED.sha256 >/dev/null 2>&1) \
+  && ok "translator is the pinned shared front end (translator/SHARED.sha256)" || bad "vendored translator differs from its pin (make sync-translator)"
+if [ -f ../bare-cuda-translator/ptx2llvm.c ]; then
+  cmp -s ../bare-cuda-translator/ptx2llvm.c translator/ptx2llvm.c && cmp -s ../bare-cuda-translator/ptx2llvm_main.c translator/ptx2llvm_main.c \
+    && ok "vendored translator == sibling bare-cuda-translator checkout" || bad "vendored translator is behind the sibling checkout (make sync-translator)"
+fi
+grep -q "target amdgcn" <(./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi 2>/dev/null) \
+  && ok "built for the AMD profile (amdgcn)" || bad "translator not built for amdgcn"
 
 hr "translator: PTX -> LLVM IR"
 ./translator/ptx2llvm.bin fixtures/vectorAdd.ptx _Z9vectorAddPKfS0_Pfi > build/va.ll 2>/dev/null
@@ -41,6 +49,21 @@ N_ALLOCA=${N_ALLOCA:-99}
   || bad "opt -O2 left $N_ALLOCA allocas (mem2reg did not promote)"
 grep -q "amdgpu_kernel" build/va.ll && ok "kernel emitted as amdgpu_kernel" || bad "missing amdgpu_kernel"
 grep -q "_ntid_x" build/va.ll && ok "blockDim-as-data contract present (_ntid_x)" || bad "_ntid_x missing"
+
+hr "shared front end: shared memory + barriers, per target (code objects, not yet run on AMD hardware)"
+LLVMB="${1:-/opt/homebrew/opt/llvm/bin}"
+for kf in "blockSum.ptx _Z8blockSumPPfS_i" "sgemm.ptx sgemm"; do
+  f=${kf% *}; k=${kf#* }
+  ./translator/ptx2llvm.bin fixtures/$f $k > build/$k.ll 2>build/$k.err && "$LLVMB/opt" -O2 build/$k.ll -o build/$k.bc 2>/dev/null
+  check "$k (__shared__ + __syncthreads) translates and optimises" $?
+  for cpu in gfx90a gfx1101 gfx1100; do
+    "$LLVMB/llc" -march=amdgcn -mcpu=$cpu -filetype=obj build/$k.bc -o build/$k.$cpu.co 2>/dev/null \
+      && "$LLVMB/llvm-readobj" -h build/$k.$cpu.co | grep -q EM_AMDGPU
+    check "$k -> native code object for $cpu" $?
+  done
+done
+grep -q "call void @llvm.amdgcn.s.barrier()" build/_Z8blockSumPPfS_i.ll && grep -q "addrspace(3)" build/_Z8blockSumPPfS_i.ll \
+  && ok "__syncthreads -> s.barrier; __shared__ -> LDS (addrspace 3)" || bad "barrier / LDS lowering"
 
 hr "honesty contract (never a wrong translation)"
 cat > build/bad.ptx <<'EOF'
